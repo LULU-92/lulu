@@ -9712,6 +9712,38 @@ const fmt = (n) => Number(n).toLocaleString('zh-CN', {minimumFractionDigits:0,ma
 
 
 
+// ===== LULU 记录级合并（防多端整数组覆盖导致记录丢失）=====
+function _recStable(v){
+  if (Array.isArray(v)) return '['+v.map(_recStable).join(',')+']';
+  if (v && typeof v === 'object') {
+    return '{'+Object.keys(v).sort().map(function(k){ return JSON.stringify(k)+':'+_recStable(v[k]); }).join(',')+'}';
+  }
+  return JSON.stringify(v);
+}
+function _getTombstones(dataObj){
+  var out = new Set();
+  try { var a=JSON.parse(localStorage.getItem('wb_deletedHashes')||'[]'); if(Array.isArray(a)) a.forEach(function(h){out.add(h);}); } catch(e){}
+  try { var b=(dataObj&&dataObj['wb_deletedHashes'])||[]; if(Array.isArray(b)) b.forEach(function(h){out.add(h);}); } catch(e){}
+  return out;
+}
+function _mergeRecords(localArr, cloudArr, tombs){
+  var seen = new Set();
+  var out = [];
+  var tset = (tombs instanceof Set) ? tombs : new Set(Array.isArray(tombs)?tombs:[]);
+  function addList(list){
+    if(!Array.isArray(list)) return;
+    for(var i=0;i<list.length;i++){
+      var r=list[i];
+      var h=_recStable(r);
+      if(tset.has(h)||seen.has(h)) continue;
+      seen.add(h); out.push(r);
+    }
+  }
+  addList(localArr); addList(cloudArr);
+  return out;
+}
+// ===== END 记录级合并 =====
+
 const storage = {
 
 
@@ -9730,6 +9762,31 @@ const storage = {
 
 
 
+    // ★ 删除捕获：数组键"旧有新无"的记录写入墓碑；"新值重现"的 hash 从墓碑移除（防止云端复活/误删）
+    if (Array.isArray(v) && k !== 'deletedHashes' && !isSyncExcludedKey('wb_'+k)) {
+      try {
+        var oldRaw = localStorage.getItem('wb_'+k);
+        if (oldRaw) {
+          var oldArr = JSON.parse(oldRaw);
+          if (Array.isArray(oldArr) && oldArr.length) {
+            var newSet = new Set(v.map(_recStable));
+            var tomb = JSON.parse(localStorage.getItem('wb_deletedHashes')||'[]');
+            var tset = new Set(Array.isArray(tomb)?tomb:[]);
+            var removed = [];
+            for (var i=0;i<oldArr.length;i++){ var h=_recStable(oldArr[i]); if(!newSet.has(h)) removed.push(h); }
+            // 用户重新添加的同指纹记录 → 从墓碑移除
+            v.forEach(function(r){ var h2=_recStable(r); if(tset.has(h2)) tset.delete(h2); });
+            // 被删除的 → 加入墓碑
+            removed.forEach(function(h3){ tset.add(h3); });
+            if (removed.length) {
+              var arr = Array.from(tset);
+              if (arr.length > 3000) arr = arr.slice(-3000);
+              if (arr.length || removed.length) localStorage.setItem('wb_deletedHashes', JSON.stringify(arr));
+            }
+          }
+        }
+      } catch(e){}
+    }
     localStorage.setItem('wb_'+k, JSON.stringify(v));
 
 
@@ -10560,117 +10617,41 @@ function applyRemoteData(remote){
 
   Object.keys(remote.data).forEach(k => {
 
-
-
-
-
     if (!k.startsWith('wb_') || isSyncExcludedKey(k)) return;
 
-
-
-
-
-    const bare = k.slice(3); // 去掉 wb_ 前缀，得到 storage 键名
-
-
-
-
-
+    const bare = k.slice(3);
     const rt = remoteMeta ? (remoteMeta[bare] || 0) : 0;
-
-
-
-
-
     const lt = localMeta[bare] || 0;
-
-
-
-
-
     const localHas = localStorage.getItem(k) !== null;
 
-
-
-
-
-    // ★ 逐键合并（防旧数据冲新数据）：
-
-
-
-
-
-    // 1) 本地根本没有该键 → 无条件采纳云端（无论云端有无 meta）。修复"电脑新增新键，手机看不到"。
-
-
-
-
-
-    // 2) 云端时间戳 > 本地时间戳 → 云端更新，覆盖本地。
-
-
-
-
-
-    // 3) 其余（本地较新、或云端无 meta 且本地已有）→ 保留本地，不采纳。
-
-
-
-
-
-    if (!localHas) {
-
-
-
-
-
-      localStorage.setItem(k, JSON.stringify(remote.data[k]));
-
-
-
-
-
-      if (rt > 0) localMeta[bare] = rt;
-
-
-
-
-
-      changed = true;
-
-
-
-
-
-    } else if (rt > 0 && rt > lt) {
-
-
-
-
-
-      localStorage.setItem(k, JSON.stringify(remote.data[k]));
-
-
-
-
-
-      localMeta[bare] = rt;
-
-
-
-
-
-      changed = true;
-
-
-
-
-
+    const remoteVal = remote.data[k];
+    var localVal;
+    try { localVal = localHas ? JSON.parse(localStorage.getItem(k)) : undefined; } catch(e){ localVal = undefined; }
+
+    // ★ 记录级合并：数组型数据按内容指纹做并集（排除墓碑），多端并发各自新增不再互相覆盖
+    if (Array.isArray(remoteVal) || Array.isArray(localVal)) {
+      var tombs = _getTombstones(remote.data);
+      var merged = _mergeRecords(Array.isArray(localVal)?localVal:[], Array.isArray(remoteVal)?remoteVal:[], tombs);
+      var mergedJson = JSON.stringify(merged);
+      var oldJson = localHas ? JSON.stringify(localVal) : null;
+      if (mergedJson !== oldJson) {
+        localStorage.setItem(k, mergedJson);
+        changed = true;
+      }
+      if (rt > lt) localMeta[bare] = rt;
+      return;
     }
 
-
-
-
+    // 非数组：沿用逐键时间戳判定
+    if (!localHas) {
+      localStorage.setItem(k, JSON.stringify(remoteVal));
+      if (rt > 0) localMeta[bare] = rt;
+      changed = true;
+    } else if (rt > 0 && rt > lt) {
+      localStorage.setItem(k, JSON.stringify(remoteVal));
+      localMeta[bare] = rt;
+      changed = true;
+    }
 
   });
 
@@ -10878,93 +10859,28 @@ async function pushAll(){
 
   Object.keys(localData).forEach(k => {
 
-
-
-
-
     const bare = k.slice(3);
-
-
-
-
-
     const lt = localMeta[bare] || 0;
-
-
-
-
-
     const ct = cloudMeta[bare] || 0;
-
-
-
-
-
     const cloudHas = Object.prototype.hasOwnProperty.call(cloudData, k);
+    const localVal = localData[k];
+    const cloudVal = cloudData[k];
 
-
-
-
-
-    if (!cloudHas) {
-
-
-
-
-
-      // 云端没有这个键 → 本地新增，直接写入
-
-
-
-
-
-      mergedData[k] = localData[k];
-
-
-
-
-
-      if (lt > 0) mergedMeta[bare] = lt;
-
-
-
-
-
-    } else if (lt > 0 && lt > ct) {
-
-
-
-
-
-      // 本地较新 → 覆盖
-
-
-
-
-
-      mergedData[k] = localData[k];
-
-
-
-
-
-      mergedMeta[bare] = lt;
-
-
-
-
-
+    // ★ 记录级合并：数组型数据始终做并集（排除墓碑），不再按时间戳整组覆盖
+    if (Array.isArray(localVal) || Array.isArray(cloudVal)) {
+      var tombs = _getTombstones(cloudData);
+      mergedData[k] = _mergeRecords(Array.isArray(localVal)?localVal:[], Array.isArray(cloudVal)?cloudVal:[], tombs);
+      mergedMeta[bare] = Math.max(lt, ct);
+      return;
     }
 
-
-
-
-
-    // 其余（本地旧 / 本地无 meta）→ 保留云端，不覆盖
-
-
-
-
+    if (!cloudHas) {
+      mergedData[k] = localVal;
+      if (lt > 0) mergedMeta[bare] = lt;
+    } else if (lt > 0 && lt > ct) {
+      mergedData[k] = localVal;
+      mergedMeta[bare] = lt;
+    }
 
   });
 
