@@ -32,7 +32,7 @@
 
 
 <title>LULU工作台</title>
-<script>const PAGE_BUILD = '20261224d';</script>
+<script>const PAGE_BUILD = '20261224e';</script>
 
 
 
@@ -12732,13 +12732,15 @@ function renderTodos() {
 
 
 
-  const active = view.filter(t => !t.done);
+  // 按日期倒序（最新日期置顶），同一天内保持原始顺序
+  const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a._idx - b._idx;
+  const active = view.filter(t => !t.done).sort(byDateDesc);
 
 
 
 
 
-  const done = view.filter(t => t.done);
+  const done = view.filter(t => t.done).sort(byDateDesc);
 
 
 
