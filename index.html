@@ -22,13 +22,17 @@
 
 
 
-<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="9NIqIOEzBH2Py2RZxCxoVe">
+<meta name="viewport" content="width=device-width, initial-scale=1.0"
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0"> data-page-node-id="9NIqIOEzBH2Py2RZxCxoVe">
 
 
 
 
 
 <title>LULU工作台</title>
+<script>const PAGE_BUILD = '20261224a';</script>
 
 
 
@@ -9878,6 +9882,52 @@ const storage = {
 
 
 // ==================== 版本检测（已停用自动强刷，避免"疯狂刷新"） ====================
+
+// ==================== 温和自动版本检测（防止手机浏览器缓存旧页面）====================
+// 原理：页面上内嵌 PAGE_BUILD + 新闻日期作为「版本指纹」。
+// 打开页面后延迟3秒、切回前台、每10分钟，用 no-store 拉取线上最新 HTML 提取指纹，
+// 与本地指纹不同则自动刷新到新版。同一指纹只刷一次 + 5分钟节流 + 正在输入不打断，
+// 绝不会像旧版那样反复 reload。只要手机装过一次新版，以后新闻/代码更新都会自动同步，无需手动强刷。
+let __luluLastVerCheck = 0;
+function _localPageFp(){
+  var b = (typeof PAGE_BUILD !== 'undefined') ? PAGE_BUILD : '';
+  var d = (typeof dentalNews !== 'undefined' && dentalNews[0] && dentalNews[0].date) ? dentalNews[0].date : '';
+  return b + '|' + d;
+}
+async function checkPageUpdate(){
+  try {
+    var now = Date.now();
+    if (now - __luluLastVerCheck < 5 * 60 * 1000) return; // 5分钟节流
+    __luluLastVerCheck = now;
+    var localFp = _localPageFp();
+    if (!localFp || localFp === '|') return;
+    var url = location.href.split('#')[0];
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    var resp = await fetch(url + sep + '_cb=' + now, { cache: 'no-store' });
+    if (!resp || !resp.ok) return;
+    var html = await resp.text();
+    var mb = html.match(/const PAGE_BUILD\s*=\s*['"]([^'"]+)['"]/);
+    var md = html.match(/const dentalNews\s*=\s*\[\s*\{\s*date:\s*['"](\d{4}-\d{2}-\d{2})['"]/);
+    var onlineFp = (mb ? mb[1] : '') + '|' + (md ? md[1] : '');
+    if (!onlineFp || onlineFp === '|' || onlineFp === localFp) return;
+    // 同一指纹已刷过 → 不重复刷（防死循环）
+    try { if (sessionStorage.getItem('__lulu_br') === onlineFp) return; } catch(e){}
+    // 用户正在输入 → 推迟到下次，避免打断
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+    try { sessionStorage.setItem('__lulu_br', onlineFp); } catch(e){}
+    // 有未推送的本地改动时不整页刷新，避免打断同步（等下次轮询）
+    if (localStorage.getItem('__lulu_dirty') === '1') return;
+    location.reload(true);
+  } catch(e){}
+}
+setTimeout(checkPageUpdate, 3000);
+setInterval(checkPageUpdate, 10 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkPageUpdate(); });
+window.addEventListener('focus', () => checkPageUpdate());
+// ==================== END 温和自动版本检测 ====================
+
+
 
 
 
