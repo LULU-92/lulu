@@ -32,7 +32,7 @@
 
 
 <title>LULU工作台</title>
-<script>const PAGE_BUILD = '20261229a';</script>
+<script>const PAGE_BUILD = '20261229b';</script>
 
 
 
@@ -10992,6 +10992,19 @@ async function pushAll(){
 
 
 
+      // ★ 关键修复：把云端+本地合并后的完整数据回写本端，避免 dirty 触发的 pushAll 只推不拉
+      // 导致本端 localStorage 停在旧数据、且 last_cloud_sync 被设成合并结果后
+      // 后续轮询误判"云端无变化"而永远看不到另一端新增的记录（电脑看不到手机新账）。
+      try {
+        var _didApply = false;
+        Object.keys(mergedData).forEach(function(k){
+          if (!k.startsWith('wb_') || isSyncExcludedKey(k)) return;
+          var _s = JSON.stringify(mergedData[k]);
+          if (localStorage.getItem(k) !== _s) { localStorage.setItem(k, _s); _didApply = true; }
+        });
+        try { localStorage.setItem('__lulu_meta', JSON.stringify(mergedMeta)); } catch(e){}
+        if (_didApply) { try { reloadState(); renderActivePage(); } catch(e){} }
+      } catch(e){}
       // 记录"云端指纹"= 我们刚推上去的内容，这样轮询时不会把自己推的数据误判为远端更新
 
 
